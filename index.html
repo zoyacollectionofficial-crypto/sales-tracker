@@ -335,6 +335,8 @@ details{background:var(--glass); border-color:var(--glass-border);}
             <input id="newprod-price" type="number" min="0" step="0.01" value="0">
           </div>
         </div>
+        <label class="f" for="newprod-value-target">Value target (Rs) — 0 = auto (packs × price)</label>
+        <input id="newprod-value-target" type="number" min="0" step="1" value="0">
         <div class="row" style="margin-top:.7rem">
           <button id="btn-add-product" type="button" style="flex:1">Add Product</button>
         </div>
@@ -799,6 +801,7 @@ function makeProduct(def) {
   return {
     name: def.name,
     target: 0,
+    valueTarget: 0,
     price: def.price,
     rates: RATE_GROUPS[def.rates].slice(),
     tillSale: 0,
@@ -831,6 +834,7 @@ function ensureDefaults(data) {
   }
   if (!Array.isArray(data.teamLog)) data.teamLog = [];
   if (!data.teamTargets || typeof data.teamTargets !== "object") data.teamTargets = {};
+  if (!data.teamValueTargets || typeof data.teamValueTargets !== "object") data.teamValueTargets = {};
   // Silently drop legacy working-day override fields (replaced by the dated workOverride).
   delete data.wt; delete data.wl;
   delete data.overrideTotal; delete data.overrideLeft;
@@ -847,6 +851,7 @@ function ensureDefaults(data) {
       }
     }
     if (!(Number(p.target) >= 0)) p.target = 0;
+    if (!(Number(p.valueTarget) >= 0)) p.valueTarget = 0;
     if (!(Number(p.tillSale) >= 0)) p.tillSale = 0;
     if (!(Number(p.tillReturn) >= 0)) p.tillReturn = 0;
   });
@@ -1438,12 +1443,16 @@ function productStats(p, wi) {
   const neededPerDay = left > 0 ? remaining / left : remaining;
   const dailyAvg = wi.elapsed > 0 ? net / wi.elapsed : 0;
   const saleValue = net * (Number(p.price) || 0);
-  const targetValue = target * (Number(p.price) || 0);
+  /* Value target: explicit Rs target if set (>0), else legacy packs x price. */
+  const explicitValueTarget = Math.max(0, Number(p.valueTarget) || 0);
+  const targetValue = explicitValueTarget > 0 ? explicitValueTarget : target * (Number(p.price) || 0);
+  const valueAchievement = targetValue > 0 ? (saleValue / targetValue) * 100 : 0;
+  const valueRemaining = Math.max(targetValue - saleValue, 0);
   const si = slabIndex(achievement);
   const rate = si >= 0 ? (Number(p.rates[si]) || 0) : 0;
   const incentive = Math.max(net, 0) * rate;
   return { net, target, remaining, achievement, today, todayTarget, neededPerDay, dailyAvg,
-           saleValue, targetValue, slab: si, slabLabel: si >= 0 ? SLAB_LABELS[si] : "Below 86%", rate, incentive,
+           saleValue, targetValue, explicitValueTarget, valueAchievement, valueRemaining, slab: si, slabLabel: si >= 0 ? SLAB_LABELS[si] : "Below 86%", rate, incentive,
            gross: Number(p.tillSale) || 0, ret: Number(p.tillReturn) || 0 };
 }
 function overallStats(wi) {
@@ -1456,6 +1465,8 @@ function overallStats(wi) {
   });
   o.remaining = Math.max(o.target - o.sale, 0);
   o.achievement = o.target > 0 ? (o.sale / o.target) * 100 : 0;
+  o.valueRemaining = Math.max(o.targetValue - o.saleValue, 0);
+  o.valueAchievement = o.targetValue > 0 ? (o.saleValue / o.targetValue) * 100 : 0;
   o.neededPerDay = wi.left > 0 ? o.remaining / wi.left : o.remaining;
   return o;
 }
@@ -1581,9 +1592,11 @@ function renderOverall(wi) {
     kv("Today (net / target)", fmtNum(o.todaySale) + " / " + fmtNum(o.todayTarget)) +
     kv("Needed per day", fmtNum(o.neededPerDay) + " packs") +
     kv("Total return", fmtNum(o.ret) + " packs") +
-    kv("Total sale value", fmtRs(o.saleValue)) +
-    kv("Target value", fmtRs(o.targetValue)) +
-    barRow("Achievement", o.achievement, "bar-ach") +
+    kv("Remaining (units)", fmtNum(o.remaining) + " packs") +
+    kv("Total sale value", fmtRs(o.saleValue) + " / " + fmtRs(o.targetValue)) +
+    kv("Remaining (value)", fmtRs(o.valueRemaining)) +
+    barRow("Unit achievement", o.achievement, "bar-ach") +
+    barRow("Value achievement", o.valueAchievement, "bar-ach") +
     barRow("Time elapsed", wi.timePct, "bar-time") +
     '<div style="margin-top:.4rem"><span class="pill ' + statusCls + '">' + status + '</span></div>';
 }
@@ -1607,6 +1620,8 @@ function renderProductCards(wi) {
         '<div><label class="f" for="pp-' + idx + '">Retail price (Rs)</label>' +
         '<input id="pp-' + idx + '" type="number" min="0" step="0.01" value="' + (Number(p.price) || 0) + '"></div>' +
       '</div>' +
+      '<label class="f" for="pv-' + idx + '">Value target (Rs) — 0 = auto (packs × price)</label>' +
+      '<input id="pv-' + idx + '" type="number" min="0" step="1" value="' + (Number(p.valueTarget) || 0) + '">' +
       '<div class="grid2">' +
         '<div><label class="f" for="ps-' + idx + '">Till date sale</label>' +
         '<input id="ps-' + idx + '" type="number" min="0" step="1" value="' + (Number(p.tillSale) || 0) + '"></div>' +
@@ -1620,9 +1635,10 @@ function renderProductCards(wi) {
       kv("Remaining", fmtNum(s.remaining) + " packs") +
       kv("Needed per day", fmtNum(s.neededPerDay) + " packs") +
       kv("Daily average", fmtNum(s.dailyAvg) + " packs") +
-      kv("Sale value", fmtRs(s.saleValue)) +
-      kv("Target value", fmtRs(s.targetValue)) +
-      barRow("Achievement", s.achievement, "bar-ach") +
+      kv("Sale value", fmtRs(s.saleValue) + " / " + fmtRs(s.targetValue)) +
+      kv("Remaining (value)", fmtRs(s.valueRemaining)) +
+      barRow("Unit achievement", s.achievement, "bar-ach") +
+      barRow("Value achievement", s.valueAchievement, "bar-ach") +
       barRow("Time elapsed", wi.timePct, "bar-time") +
       '<div class="row" style="margin-top:.5rem">' +
         '<button type="button" class="ghost small" id="preset-' + idx + '" style="flex:1">Reset sales</button>' +
@@ -1631,6 +1647,7 @@ function renderProductCards(wi) {
     host.appendChild(card);
     $("pt-" + idx).addEventListener("change", (e) => { p.target = Math.max(0, Number(e.target.value) || 0); markDirty(); renderDashboard(); });
     $("pp-" + idx).addEventListener("change", (e) => { p.price = Math.max(0, Number(e.target.value) || 0); markDirty(); renderDashboard(); });
+    $("pv-" + idx).addEventListener("change", (e) => { p.valueTarget = Math.max(0, Number(e.target.value) || 0); markDirty(); renderDashboard(); });
     $("ps-" + idx).addEventListener("change", (e) => { p.tillSale = Math.max(0, Number(e.target.value) || 0); markDirty(); renderDashboard(); });
     $("pr-" + idx).addEventListener("change", (e) => { p.tillReturn = Math.max(0, Number(e.target.value) || 0); markDirty(); renderDashboard(); });
     $("preset-" + idx).addEventListener("click", (e) => {
@@ -1685,12 +1702,13 @@ function addProduct() {
   const name = $("newprod-name").value.trim();
   const target = Math.max(0, Math.floor(Number($("newprod-target").value) || 0));
   const price = Math.max(0, Number($("newprod-price").value) || 0);
+  const valueTarget = Math.max(0, Number(($("newprod-value-target") || {}).value) || 0);
   if (!name) { showError("Enter a product name."); return; }
   if (state.data.products.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
     showError("A product with this name already exists."); return;
   }
-  state.data.products.push({ name, target, price, rates: RATE_GROUPS.standard.slice(), tillSale: 0, tillReturn: 0 });
-  $("newprod-name").value = ""; $("newprod-target").value = 0; $("newprod-price").value = 0;
+  state.data.products.push({ name, target, valueTarget, price, rates: RATE_GROUPS.standard.slice(), tillSale: 0, tillReturn: 0 });
+  $("newprod-name").value = ""; $("newprod-target").value = 0; $("newprod-price").value = 0; if ($("newprod-value-target")) $("newprod-value-target").value = 0;
   markDirty(); renderDashboard(); toast("Product added: " + name);
 }
 function renderAll() { applyI18n(); renderDashboard(); renderCoach(); }
@@ -1848,7 +1866,7 @@ function receiptData() {
   const wi = workingInfo();
   const rows = state.data.products.map((p) => {
     const s = productStats(p, wi);
-    return { name: p.name, target: s.target, net: s.net, ret: s.ret, achievement: s.achievement, incentive: s.incentive, saleValue: s.saleValue };
+    return { name: p.name, target: s.target, net: s.net, ret: s.ret, achievement: s.achievement, incentive: s.incentive, saleValue: s.saleValue, targetValue: s.targetValue, valueAchievement: s.valueAchievement };
   });
   const o = overallStats(wi);
   return { rows, o, wi, month: monthLabel(wi.year, wi.month), email: state.data.email || "" };
@@ -1856,10 +1874,11 @@ function receiptData() {
 function renderReceipt() {
   if (!state.data) return;
   const r = receiptData();
-  let html = '<table class="data"><tr><th>Product</th><th>Target</th><th>Net sale</th><th>Ach.%</th><th>Incentive</th></tr>';
+  let html = '<table class="data"><tr><th>Product</th><th>Unit Target</th><th>Net sale</th><th>Unit Ach.%</th><th>Value Target</th><th>Value Ach.%</th><th>Incentive</th></tr>';
   r.rows.forEach((row) => {
     html += "<tr><td>" + escHtml(row.name) + "</td><td>" + fmtNum(row.target) + "</td><td>" + fmtNum(row.net) +
-      "</td><td>" + fmtPct(row.achievement) + "</td><td>" + fmtRs(row.incentive) + "</td></tr>";
+      "</td><td>" + fmtPct(row.achievement) + "</td><td>" + fmtRs(row.targetValue) + "</td><td>" + fmtPct(row.valueAchievement) +
+      "</td><td>" + fmtRs(row.incentive) + "</td></tr>";
   });
   html += "</table>" + kv("Total incentive", fmtRs(r.o.incentive)) + kv("Total sale value", fmtRs(r.o.saleValue));
   $("receipt-body").innerHTML = html;
@@ -1872,10 +1891,11 @@ function printReceipt() {
   const r = receiptData();
   let html = "<h2>Sales Tracker — Receipt</h2>" +
     "<p>" + escHtml(r.month) + " &nbsp;|&nbsp; " + escHtml(r.email) + " &nbsp;|&nbsp; " + escHtml(todayStr()) + "</p>" +
-    "<table><tr><th>Product</th><th>Target</th><th>Net sale</th><th>Return</th><th>Ach.%</th><th>Incentive (Rs)</th></tr>";
+    "<table><tr><th>Product</th><th>Unit Target</th><th>Net sale</th><th>Return</th><th>Unit Ach.%</th><th>Value Target (Rs)</th><th>Value Ach.%</th><th>Incentive (Rs)</th></tr>";
   r.rows.forEach((row) => {
     html += "<tr><td>" + escHtml(row.name) + "</td><td>" + fmtNum(row.target) + "</td><td>" + fmtNum(row.net) +
-      "</td><td>" + fmtNum(row.ret) + "</td><td>" + fmtPct(row.achievement) + "</td><td>" + fmtRs(row.incentive) + "</td></tr>";
+      "</td><td>" + fmtNum(row.ret) + "</td><td>" + fmtPct(row.achievement) + "</td><td>" + fmtRs(row.targetValue) +
+      "</td><td>" + fmtPct(row.valueAchievement) + "</td><td>" + fmtRs(row.incentive) + "</td></tr>";
   });
   html += "</table><p><b>Total incentive: " + fmtRs(r.o.incentive) + "</b> &nbsp;|&nbsp; Total sale value: " + fmtRs(r.o.saleValue) + "</p>";
   $("screen-receipt-print").innerHTML = html;
@@ -1884,9 +1904,9 @@ function printReceipt() {
 function downloadReceipt() {
   const r = receiptData();
   const lines = ["Sales Tracker — Receipt", r.month + " | " + r.email + " | " + todayStr(), "",
-    "Product | Target | Net sale | Return | Ach.% | Incentive (Rs)"];
+    "Product | Unit Target | Net sale | Return | Unit Ach.% | Value Target (Rs) | Value Ach.% | Incentive (Rs)"];
   r.rows.forEach((row) => {
-    lines.push([row.name, fmtNum(row.target), fmtNum(row.net), fmtNum(row.ret), fmtPct(row.achievement), fmtRs(row.incentive)].join(" | "));
+    lines.push([row.name, fmtNum(row.target), fmtNum(row.net), fmtNum(row.ret), fmtPct(row.achievement), fmtRs(row.targetValue), fmtPct(row.valueAchievement), fmtRs(row.incentive)].join(" | "));
   });
   lines.push("", "Total incentive: " + fmtRs(r.o.incentive), "Total sale value: " + fmtRs(r.o.saleValue));
   downloadFile(lines.join("\n"), "receipt-" + todayStr() + ".txt", "text/plain");
@@ -1911,7 +1931,10 @@ function exportExcel() {
       return { Product: p.name, Target: s.target, "Till sale": s.gross, "Till return": s.ret,
         "Net sale": s.net, Remaining: s.remaining, "Ach.%": Number(s.achievement.toFixed(1)),
         Slab: s.slabLabel, "Rate (Rs)": s.rate, "Incentive (Rs)": Number(s.incentive.toFixed(2)),
-        "Sale value (Rs)": Number(s.saleValue.toFixed(2)) };
+        "Sale value (Rs)": Number(s.saleValue.toFixed(2)),
+        "Value target (Rs)": Number(s.targetValue.toFixed(2)),
+        "Value remaining (Rs)": Number(s.valueRemaining.toFixed(2)),
+        "Value Ach.%": Number(s.valueAchievement.toFixed(1)) };
     });
     const log = (state.data.salesLog || []).map((e) => ({
       Date: e.date, Product: e.product, Type: e.qty >= 0 ? "Sale" : "Return", Quantity: Math.abs(e.qty)
@@ -1926,11 +1949,12 @@ function exportExcel() {
     // CSV fallback
     try {
       const wi = workingInfo();
-      const head = "Product,Target,Net sale,Return,Ach.%,Slab,Incentive (Rs)\n";
+      const head = "Product,Unit Target,Net sale,Return,Unit Ach.%,Value Target (Rs),Value Ach.%,Slab,Incentive (Rs)\n";
       const body = state.data.products.map((p) => {
         const s = productStats(p, wi);
         return ['"' + p.name.replace(/"/g, '""') + '"', s.target, s.net, s.ret,
-          s.achievement.toFixed(1), '"' + s.slabLabel + '"', s.incentive.toFixed(2)].join(",");
+          s.achievement.toFixed(1), s.targetValue.toFixed(2), s.valueAchievement.toFixed(1),
+          '"' + s.slabLabel + '"', s.incentive.toFixed(2)].join(",");
       }).join("\n");
       downloadFile(head + body, "summary-" + todayStr() + ".csv", "text/csv");
       const lh = "Date,Product,Type,Quantity\n";
@@ -1951,10 +1975,10 @@ function startNewMonth() {
     month: monthLabel(wi.year, wi.month),
     archivedAt: todayStr(),
     workingDays: wi.total,
-    totals: { target: o.target, sale: o.sale, ret: o.ret, achievement: o.achievement, incentive: o.incentive, saleValue: o.saleValue },
+    totals: { target: o.target, sale: o.sale, ret: o.ret, achievement: o.achievement, incentive: o.incentive, saleValue: o.saleValue, targetValue: o.targetValue, valueAchievement: o.valueAchievement },
     products: state.data.products.map((p) => {
       const s = productStats(p, wi);
-      return { name: p.name, target: s.target, sale: s.gross, ret: s.ret, net: s.net, achievement: s.achievement, incentive: s.incentive };
+      return { name: p.name, target: s.target, sale: s.gross, ret: s.ret, net: s.net, achievement: s.achievement, incentive: s.incentive, saleValue: s.saleValue, targetValue: s.targetValue, valueAchievement: s.valueAchievement };
     })
   };
   state.data.history.unshift(entry);
@@ -1978,10 +2002,12 @@ function renderHistory() {
       " (" + fmtPct(h.totals.achievement) + "), " + fmtRs(h.totals.incentive);
     det.appendChild(sum);
     let html = (h.workingDays != null ? kv("Working days", fmtNum(h.workingDays)) : "") +
-      '<table class="data"><tr><th>Product</th><th>Target</th><th>Net</th><th>Ach.%</th><th>Incentive</th></tr>';
+      '<table class="data"><tr><th>Product</th><th>Unit Target</th><th>Net</th><th>Unit Ach.%</th><th>Value Target</th><th>Value Ach.%</th><th>Incentive</th></tr>';
     (h.products || []).forEach((p) => {
       html += "<tr><td>" + escHtml(p.name) + "</td><td>" + fmtNum(p.target) + "</td><td>" + fmtNum(p.net) +
-        "</td><td>" + fmtPct(p.achievement) + "</td><td>" + fmtRs(p.incentive) + "</td></tr>";
+        "</td><td>" + fmtPct(p.achievement) + "</td><td>" + (p.targetValue != null ? fmtRs(p.targetValue) : "—") +
+        "</td><td>" + (p.valueAchievement != null ? fmtPct(p.valueAchievement) : "—") +
+        "</td><td>" + fmtRs(p.incentive) + "</td></tr>";
     });
     html += "</table>";
     const div = document.createElement("div");
@@ -2298,12 +2324,16 @@ function teamTargetOf(member, product) {
   const tt = state.data.teamTargets || {};
   return tt[member] ? (Number(tt[member][product]) || 0) : 0;
 }
+function teamValueTargetOf(member, product) {
+  const tt = state.data.teamValueTargets || {};
+  return tt[member] ? (Number(tt[member][product]) || 0) : 0;
+}
 /* Per-member stats, reusing the personal-stats engine on synthetic products. */
 function teamMemberStats(member, wi) {
   const sales = teamSalesByProduct(member);
   const prods = state.data.products.map((p) => {
     const ps = sales[p.name] || { sale: 0, ret: 0 };
-    const sp = { name: p.name, target: teamTargetOf(member, p.name), price: p.price,
+    const sp = { name: p.name, target: teamTargetOf(member, p.name), valueTarget: teamValueTargetOf(member, p.name), price: p.price,
                  rates: p.rates, tillSale: ps.sale, tillReturn: ps.ret };
     return { def: p, s: productStats(sp, wi) };
   });
@@ -2403,18 +2433,31 @@ function showTeamMember(name) {
   const wi = workingInfo();
   const st = teamMemberStats(name, wi);
   $("team-member-title").textContent = name;
-  let html = '<table class="data"><tr><th>' + escHtml(t("product")) + "</th><th>" + escHtml(t("target")) +
-    "</th><th>" + escHtml(t("sale")) + "</th><th>" + escHtml(t("ret")) + "</th><th>" +
-    escHtml(t("achievedCol")) + "</th><th>" + escHtml(t("incentiveCol")) + "</th></tr>";
+  let html = '<table class="data"><tr><th>' + escHtml(t("product")) + "</th><th>Unit Target</th><th>Value Target (Rs)</th><th>" + escHtml(t("sale")) + "</th><th>" + escHtml(t("ret")) + "</th><th>" +
+    escHtml(t("achievedCol")) + "</th><th>Value Ach.%</th><th>" + escHtml(t("incentiveCol")) + "</th></tr>";
   st.prods.forEach((r) => {
     html += "<tr><td>" + escHtml(r.def.name) + "</td>" +
       '<td><input data-tm="' + escHtml(name) + '" data-tp="' + escHtml(r.def.name) + '" type="number" min="0" step="1" value="' +
       teamTargetOf(name, r.def.name) + '" style="width:64px" class="team-target-input"></td>' +
+      '<td><input data-tm="' + escHtml(name) + '" data-tp="' + escHtml(r.def.name) + '" type="number" min="0" step="1" value="' +
+      teamValueTargetOf(name, r.def.name) + '" style="width:84px" class="team-value-target-input"></td>' +
       "<td>" + r.s.gross + "</td><td>" + r.s.ret + "</td>" +
       "<td>" + r.s.net + " (" + Math.round(r.s.achievement) + "%)</td>" +
+      "<td>" + Math.round(r.s.valueAchievement) + "%</td>" +
       "<td>" + fmtRs(r.s.incentive) + "</td></tr>";
   });
   $("team-member-body").innerHTML = html + "</table>";
+  $("team-member-body").querySelectorAll(".team-value-target-input").forEach((el) => {
+    el.addEventListener("change", () => {
+      const mn = el.getAttribute("data-tm"), pn = el.getAttribute("data-tp");
+      const v = Math.max(0, Number(el.value) || 0);
+      if (!state.data.teamValueTargets) state.data.teamValueTargets = {};
+      if (!state.data.teamValueTargets[mn]) state.data.teamValueTargets[mn] = {};
+      state.data.teamValueTargets[mn][pn] = v;
+      markDirty(); showTeamMember(mn); renderTeamOverview();
+      syncTeamNow(false); /* push new value target into the member's account */
+    });
+  });
   $("team-member-body").querySelectorAll(".team-target-input").forEach((el) => {
     el.addEventListener("change", () => {
       const mn = el.getAttribute("data-tm"), pn = el.getAttribute("data-tp");
@@ -2449,7 +2492,7 @@ const TEAM_SHORT_NAMES = {
 function teamShortName(n) { return TEAM_SHORT_NAMES[n] || n; }
 function teamTotalsByProduct() {
   const map = {};
-  state.data.products.forEach((p) => { map[p.name] = { sale: 0, target: 0, price: Number(p.price) || 0 }; });
+  state.data.products.forEach((p) => { map[p.name] = { sale: 0, target: 0, valueTarget: 0, price: Number(p.price) || 0 }; });
   (state.data.teamLog || []).forEach((e) => {
     if (map[e.product]) map[e.product].sale += (Number(e.qty) || 0) - (Number(e.ret) || 0);
   });
@@ -2457,6 +2500,12 @@ function teamTotalsByProduct() {
   Object.keys(tt).forEach((m) => {
     Object.keys(tt[m]).forEach((pn) => {
       if (map[pn]) map[pn].target += (Number(tt[m][pn]) || 0);
+    });
+  });
+  const tvt = state.data.teamValueTargets || {};
+  Object.keys(tvt).forEach((m) => {
+    Object.keys(tvt[m]).forEach((pn) => {
+      if (map[pn]) map[pn].valueTarget += (Number(tvt[m][pn]) || 0);
     });
   });
   return map;
@@ -2472,11 +2521,11 @@ function buildTeamReport() {
     const r = map[p.name];
     const ach = r.target > 0 ? Math.round((r.sale / r.target) * 100) : 0;
     lines.push(teamShortName(p.name) + ". " + r.sale + "/" + r.target + "/" + ach + "%");
-    saleVal += r.sale * r.price; tgtVal += r.target * r.price;
+    saleVal += r.sale * r.price; tgtVal += r.valueTarget > 0 ? r.valueTarget : r.target * r.price;
     tSale += r.sale; tTgt += r.target;
   });
   const achAll = tTgt > 0 ? Math.round((tSale / tTgt) * 100) : 0;
-  lines.push("Value " + Math.round(saleVal) + "/" + Math.round(tgtVal));
+  lines.push("Value " + Math.round(saleVal) + "/" + Math.round(tgtVal) + (tgtVal > 0 ? "/" + Math.round((saleVal / tgtVal) * 100) + "%" : ""));
   lines.push("Achievement " + achAll + "%");
   lines.push("Time passed. " + Math.round(wi.timePct) + "%");
   return lines.join("\n");
@@ -2517,12 +2566,14 @@ function buildMemberSync(memberName, memberData, master) {
   const mPre = nowD.getFullYear() + "-" + String(nowD.getMonth() + 1).padStart(2, "0");
   const inMonth = (d) => typeof d === "string" && d.indexOf(mPre) === 0;
   const tt = (master.teamTargets && master.teamTargets[memberName]) || {};
+  const tvt = (master.teamValueTargets && master.teamValueTargets[memberName]) || {};
   if (Array.isArray(master.products) && master.products.length) {
     md.products = master.products.map((p) => ({
       name: p.name,
       price: Number(p.price) || 0,
       rates: Array.isArray(p.rates) ? p.rates.slice() : [],
       target: Number(tt[p.name]) || 0,
+      valueTarget: Math.max(0, Number(tvt[p.name]) || 0),
       tillSale: 0,
       tillReturn: 0
     }));
@@ -2863,6 +2914,7 @@ function wireUI() {
     if (!state.data || !confirm(t("confirmTeamReset"))) return;
     state.data.teamLog = [];
     state.data.teamTargets = {};
+    state.data.teamValueTargets = {};
     markDirty(); renderTeam(); toast(t("teamDataCleared"));
   });
 }
