@@ -790,6 +790,30 @@ function todayStr() { return fmtDate(new Date()); }
 function monthLabel(year, month) {
   return new Date(year, month, 1).toLocaleString("en-GB", { month: "long", year: "numeric" });
 }
+function periodKey(year, month) { return year + "-" + pad2(month + 1); }
+function periodLabel(key) {
+  const m = /^(\d{4})-(\d{2})$/.exec(key || "");
+  return m ? monthLabel(Number(m[1]), Number(m[2]) - 1) : null;
+}
+/* One-time label correction (2027-01-01): rollovers done after month-end
+   labelled archived months with the NEW month. Match the three known
+   entries by their exact totals and relabel only — numbers untouched.
+   Idempotent: once labels are right, this changes nothing. */
+const HISTORY_LABEL_FIXES = [
+  { sale: 7773, target: 5920, incentive: 91734.90, month: "December 2026" },
+  { sale: 6253, target: 5401, incentive: 69467.78, month: "November 2026" },
+  { sale: 6195, target: 5058, incentive: 67655.43, month: "October 2026" }
+];
+function fixHistoryLabels(data) {
+  (data.history || []).forEach((h) => {
+    if (!h || !h.totals) return;
+    const fix = HISTORY_LABEL_FIXES.find((f) =>
+      Number(h.totals.sale) === f.sale &&
+      Number(h.totals.target) === f.target &&
+      Math.abs(Number(h.totals.incentive) - f.incentive) < 0.5);
+    if (fix) h.month = fix.month;
+  });
+}
 function escHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -816,7 +840,8 @@ function defaultData(email) {
     handcarry: [],
     holidays: [],
     workOverride: null,
-    history: []
+    history: [],
+    period: periodKey(new Date().getFullYear(), new Date().getMonth())
   };
 }
 function defFor(name) { return DEFAULT_PRODUCTS.find((d) => d.name === name) || null; }
@@ -829,6 +854,16 @@ function ensureDefaults(data) {
   if (!Array.isArray(data.handcarry)) data.handcarry = [];
   if (!Array.isArray(data.holidays)) data.holidays = [];
   if (!Array.isArray(data.history)) data.history = [];
+  fixHistoryLabels(data);
+  // Track which month the current (unarchived) sales belong to, so a
+  // rollover after month-end archives under the correct month label.
+  if (!periodLabel(data.period)) {
+    const logMonths = (data.salesLog || []).map((e) => String(e.date || "").slice(0, 7))
+      .filter((k) => periodLabel(k)).sort();
+    const now = new Date();
+    data.period = logMonths.length ? logMonths[logMonths.length - 1]
+      : periodKey(now.getFullYear(), now.getMonth());
+  }
   if (!Array.isArray(data.teamMembers) || !data.teamMembers.length) {
     data.teamMembers = TEAM_DEFAULTS.map((m) => ({ name: m.name, email: m.email }));
   }
@@ -1972,7 +2007,9 @@ function startNewMonth() {
   const o = overallStats(wi);
   const entry = {
     id: uid(),
-    month: monthLabel(wi.year, wi.month),
+    // Label with the month the sales belong to (tracked in data.period),
+    // not today's month — a rollover on the 1st archives last month.
+    month: periodLabel(state.data.period) || monthLabel(wi.year, wi.month),
     archivedAt: todayStr(),
     workingDays: wi.total,
     totals: { target: o.target, sale: o.sale, ret: o.ret, achievement: o.achievement, incentive: o.incentive, saleValue: o.saleValue, targetValue: o.targetValue, valueAchievement: o.valueAchievement },
@@ -1986,6 +2023,7 @@ function startNewMonth() {
   state.data.products.forEach((p) => { p.tillSale = 0; p.tillReturn = 0; });
   state.data.holidays = [];
   state.data.workOverride = null;
+  state.data.period = periodKey(wi.year, wi.month);
   markDirty(); renderAll(); switchTab("tab-history");
   toast("New month started. Previous month archived.");
 }
